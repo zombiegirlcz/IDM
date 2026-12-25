@@ -32,7 +32,7 @@ content.js ──postMessage──► background.js ──native messaging──
   `--force-media`, `--format <ID>`, `--list-formats` (JSON se seznamem formátů)
 - **Výběr formátů v prohlížeči** — popup (klik na ikonu) načte URL aktivní záložky,
   vypíše formáty a stáhne zvolený
-- **Fronta** (`--queue FILE --output-dir DIR`), komentáře `#`, každá URL vlastní proces
+- **Fronta** (`-q FILE -d DIR`), komentáře `#`, každá URL vlastní proces
 - **Scheduler** (`--start-in SEC`, `--start-at HH:MM` / `YYYY-MM-DDTHH:MM`)
 - **Auto-kategorizace** (`--category-dir BASE`) — Video/Music/Documents/Compressed/Programs/Other
 - **Dynamická segmentace** (`--dynamic --min-split BYTES`) — za běhu štěpí pomalé segmenty podle rychlosti (jako IDM)
@@ -221,6 +221,33 @@ print('allowed :', h['allowed_origins'][0])
 print('MATCH   :', ('chrome-extension://' + eid + '/') in h['allowed_origins'])
 PY
 # očekáváno: MATCH : True
+```
+
+## 3b) Zkratky v příkazové řádce
+
+| Zkratka | Dlouhý název | Význam |
+|---|---|---|
+| `-o` | `--output` | soubor, nebo složka (existující, či cesta končící `/`) |
+| `-d` | `--output-dir` | cílová složka |
+| `-f` | `--format` | formát videa |
+| `-lf`, `-F` | `--list-formats` | vypíše dostupné formáty |
+| `-c` | `--resume` | pokračovat v přerušeném stahování |
+| `-n` | `--connections` | počet spojení |
+| `-r` | `--limit-rate` | limit rychlosti v bajtech/s |
+| `-q` | `--queue` | soubor se seznamem URL |
+| `-b` | `--cookies-from-browser` | cookies z prohlížeče |
+| `-x` | `--proxy` | proxy |
+| `-a` | `--aria2` | stahovat přes aria2c |
+| `-y` | `--yt-dlp` | vynutit yt-dlp |
+| `-C` | `--category-dir` | třídit do podsložek podle typu |
+| `-w` | `--start-in` | počkat zadaný počet sekund |
+| `-t` | `--start-at` | začít v daný čas |
+
+```bash
+idm -lf URL                      # vypíše formáty
+idm -f 137+140 -o ~/Videa/ URL   # formát a složka
+idm -c -n 8 -o film.mp4 URL      # pokračovat, 8 spojení, konkrétní soubor
+idm -q seznam.txt -d ~/Stažené   # fronta ze souboru
 ```
 
 ## 4) Ověření, že host odpovídá (ping)
