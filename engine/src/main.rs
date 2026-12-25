@@ -10,6 +10,7 @@ use clap::Parser;
 use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, VecDeque};
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -54,7 +55,8 @@ struct Args {
     /// URL to download
     url: Option<String>,
 
-    /// Output path (default: last path segment of URL, or media title)
+    /// Output file, or a directory to save into (an existing one, or any path
+    /// ending in `/`). Default: last path segment of URL, or media title
     #[arg(short, long)]
     output: Option<PathBuf>,
 
@@ -72,7 +74,7 @@ struct Args {
     connections: usize,
 
     /// Resume from a previous partial download
-    #[arg(long, default_value_t = false)]
+    #[arg(short = 'c', long, default_value_t = false)]
     resume: bool,
 
     /// User-Agent header
@@ -89,11 +91,11 @@ struct Args {
     yt_dlp_path: PathBuf,
 
     /// Use yt-dlp for this URL, even if it does not look like media
-    #[arg(long = "yt-dlp", default_value_t = false)]
+    #[arg(short = 'y', long = "yt-dlp", default_value_t = false)]
     yt_dlp: bool,
 
     /// Delegate the download to aria2c instead of the built-in Range engine
-    #[arg(long, default_value_t = false)]
+    #[arg(short = 'a', long, default_value_t = false)]
     aria2: bool,
 
     /// Path to the aria2c binary (used with --aria2)
@@ -113,11 +115,12 @@ struct Args {
     force_media: bool,
 
     /// yt-dlp format selector (e.g. 22, 137+140, bestvideo+bestaudio)
-    #[arg(long)]
+    #[arg(short = 'f', long)]
     format: Option<String>,
 
-    /// Print available formats and exit (a table on a terminal, JSON in a pipe)
-    #[arg(long, default_value_t = false)]
+    /// Print available formats and exit (a table on a terminal, JSON in a
+    /// pipe). Also spelled -lf
+    #[arg(short = 'F', long, default_value_t = false)]
     list_formats: bool,
 
     /// With --list-formats: print JSON even on a terminal
@@ -125,7 +128,7 @@ struct Args {
     list_formats_json: bool,
 
     /// Speed limit in bytes/second (0 = unlimited)
-    #[arg(long, default_value_t = 0)]
+    #[arg(short = 'r', long, default_value_t = 0)]
     limit_rate: u64,
 
     /// Raw Cookie header value sent with requests
@@ -139,11 +142,11 @@ struct Args {
     /// Read cookies from the given browser (chrome, chromium, edge, firefox, ...)
     /// and pass them to yt-dlp, so sites like YouTube that require a logged-in
     /// session work without the user exporting cookies by hand. Empty = off.
-    #[arg(long)]
+    #[arg(short = 'b', long)]
     cookies_from_browser: Option<String>,
 
     /// Route requests through a proxy, e.g. http://127.0.0.1:8080 or socks5://host:1080
-    #[arg(long)]
+    #[arg(short = 'x', long)]
     proxy: Option<String>,
 
     /// HTTP basic credentials as USER:PASSWORD (the GUI's Site Logins tab)
@@ -163,23 +166,23 @@ struct Args {
     ignore_mtime: bool,
 
     /// Download every URL listed in FILE (one per line, '#' comments)
-    #[arg(long)]
+    #[arg(short = 'q', long)]
     queue: Option<PathBuf>,
 
-    /// Directory for --queue downloads (default: current dir)
-    #[arg(long)]
+    /// Directory to save into (default: current dir)
+    #[arg(short = 'd', long)]
     output_dir: Option<PathBuf>,
 
     /// Wait SECONDS before starting the download
-    #[arg(long, default_value_t = 0)]
+    #[arg(short = 'w', long, default_value_t = 0)]
     start_in: u64,
 
     /// Start at a wall-clock time, e.g. 2026-10-13T03:00 or 03:00
-    #[arg(long)]
+    #[arg(short = 't', long)]
     start_at: Option<String>,
 
     /// Route the file into a type subfolder under BASE (Video/, Music/, ...)
-    #[arg(long)]
+    #[arg(short = 'C', long)]
     category_dir: Option<PathBuf>,
 
     /// Append one JSON line per completed download to FILE (history)
@@ -305,6 +308,40 @@ impl Net {
             rb = rb.basic_auth(user, pass);
         }
         rb
+    }
+}
+
+/// Spell out `-lf`, which clap cannot express: it reads a two-letter short
+/// flag as `-l -f`. Only the exact word counts, and only before `--`.
+fn expand_short_flags(argv: impl IntoIterator<Item = OsString>) -> Vec<OsString> {
+    let mut options = true;
+    argv.into_iter()
+        .map(|a| {
+            if a == "--" {
+                options = false;
+            }
+            if options && a == "-lf" {
+                "--list-formats".into()
+            } else {
+                a
+            }
+        })
+        .collect()
+}
+
+/// Does `-o` name a directory rather than a file? Either it already is one, or
+/// it is spelled like one (trailing separator).
+fn names_a_directory(p: &Path) -> bool {
+    p.to_string_lossy().ends_with(std::path::is_separator) || p.is_dir()
+}
+
+/// Turn `-o DIR` into `--output-dir DIR`, so everything downstream sees `output`
+/// only as a file. An explicit `-o` outranks the other two destinations, the
+/// same way `-o FILE` does in `resolve_out_path`.
+fn route_output_directory(args: &mut Args) {
+    if args.output.as_deref().is_some_and(names_a_directory) {
+        args.output_dir = args.output.take();
+        args.category_dir = None;
     }
 }
 
@@ -2042,13 +2079,12 @@ async fn run(mut args: Args) -> anyhow::Result<()> {
     }
 
     if use_media {
-        // Name a media download after its title only when the user gave no
-        // destination at all. An explicit --output, --category-dir or
-        // --output-dir pins the path (the host's category_dir test relies on
-        // the URL-derived name landing in e.g. Video/movie.mp4).
-        let pinned = args.output.is_some()
-            || args.category_dir.is_some()
-            || args.output_dir.is_some();
+        // Name a media download after its title unless the user pinned the
+        // path with --output or --category-dir (the host's category_dir test
+        // relies on the URL-derived name landing in e.g. Video/movie.mp4).
+        // --output-dir only says where: every YouTube URL ends in `watch`, so
+        // URL-derived names would collide in that directory.
+        let pinned = args.output.is_some() || args.category_dir.is_some();
         // --aria2 does NOT mean "skip yt-dlp" here. It used to: the aria2
         // branch sat in front of this decision, so a video page went to
         // aria2c as a page and what landed on disk was the HTML. The two
@@ -2108,7 +2144,8 @@ async fn main() {
     if let Some(code) = verbs::dispatch().await {
         std::process::exit(code);
     }
-    let args = Args::parse();
+    let mut args = Args::parse_from(expand_short_flags(std::env::args_os()));
+    route_output_directory(&mut args);
     let serving = args.serve.is_some();
     if let Err(e) = run(args).await {
         eprintln!("{}", style::err(style::stderr(), format!("{:#}", e)));
@@ -2129,5 +2166,28 @@ fn update_notice() {
     const WEEK: std::time::Duration = std::time::Duration::from_secs(7 * 24 * 60 * 60);
     if let Some(tag) = update::cached_notice(&verbs::idm_dir(), WEEK) {
         eprintln!("[i] je nová verze {tag} — nainstaluj ji: idm update");
+    }
+}
+
+#[cfg(test)]
+mod short_flag_tests {
+    use super::*;
+
+    fn expand(args: &[&str]) -> Vec<OsString> {
+        expand_short_flags(args.iter().map(OsString::from))
+    }
+
+    #[test]
+    fn only_the_exact_lf_before_the_separator_is_expanded() {
+        assert_eq!(expand(&["idm", "-lf", "URL"]), ["idm", "--list-formats", "URL"]);
+        assert_eq!(expand(&["idm", "-lfx", "lf"]), ["idm", "-lfx", "lf"]);
+        assert_eq!(expand(&["idm", "--", "-lf"]), ["idm", "--", "-lf"]);
+    }
+
+    #[test]
+    fn a_plain_name_is_a_file_and_a_trailing_separator_a_directory() {
+        assert!(!names_a_directory(Path::new("no-such-thing.mp4")));
+        assert!(names_a_directory(Path::new("no-such-thing/")));
+        assert!(names_a_directory(Path::new(".")));
     }
 }
